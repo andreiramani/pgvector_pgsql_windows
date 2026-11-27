@@ -13,6 +13,13 @@ See <a href="https://github.com/andreiramani/pgvector_pgsql_windows/releases#rel
 <br>
 1. Check readme.txt (inside archive)<br>
 <br>
+<b>Upgrading</b>:
+<br>
+Extract the latest version (check readme.txt inside zip release). Then in each database you want to upgrade, run:<br>
+<code>ALTER EXTENSION vector UPDATE;</code><br>
+You can check the version in the current database with:<br>
+<code>SELECT extversion FROM pg_extension WHERE extname = 'vector';</code><br>
+<br>
 <b>How to's v0.7.3, v0.7.4</b>:
 <br>
 1. Extracted zip file to "[pg_installed folder]\share\extension\"<br>
