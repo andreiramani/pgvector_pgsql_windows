@@ -10,7 +10,7 @@ See the [latest releases](https://github.com/andreiramani/pgvector_pgsql_windows
 
 ## How to's (v0.8.x)
 
-1. Check `readme.txt` inside the archive.
+​	Check `readme.txt` inside the archive.
 
 ## Upgrading
 
