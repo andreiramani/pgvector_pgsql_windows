@@ -1,5 +1,8 @@
 # [pgvector](https://github.com/pgvector/pgvector) binary compile, Microsoft Windows x64, PostgreSQL
 
+[![GitHub all releases](https://img.shields.io/github/downloads/andreiramani/pgvector_pgsql_windows/total)](https://github.com/andreiramani/pgvector_pgsql_windows/releases)
+[![GitHub release (latest by date)](https://img.shields.io/github/v/release/andreiramani/pgvector_pgsql_windows)](https://github.com/andreiramani/pgvector_pgsql_windows/releases/latest)
+
 > [!NOTE]
 > **Unofficial release**
 
