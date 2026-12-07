@@ -1,0 +1,226 @@
+name: Build and Release pgvector (Windows x64)
+
+on:
+  workflow_dispatch:
+    inputs:
+      pgvector_version:
+        description: "pgvector version/tag to build (e.g. 0.8.7 or v0.8.7)"
+        required: true
+      pg_versions:
+        description: "Comma-separated PostgreSQL major versions"
+        required: false
+        default: "13,14,15,16,17,18,19"
+  push:
+    tags:
+      - "[0-9]+.[0-9]+.[0-9]+"
+  schedule:
+    # Check daily at 02:00 UTC for new upstream pgvector tags
+    - cron: "0 2 * * *"
+
+permissions:
+  contents: write
+
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    outputs:
+      should_run: ${{ steps.resolve.outputs.should_run }}
+      version: ${{ steps.resolve.outputs.version }}
+      upstream_tag: ${{ steps.resolve.outputs.upstream_tag }}
+      pg_versions: ${{ steps.resolve.outputs.pg_versions }}
+    steps:
+      - name: Resolve target version and matrix
+        id: resolve
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_VERSION: ${{ inputs.pgvector_version }}
+          INPUT_PG_VERSIONS: ${{ inputs.pg_versions }}
+          REF_NAME: ${{ github.ref_name }}
+          REPO: ${{ github.repository }}
+        run: |
+          $pgInput = if ($env:INPUT_PG_VERSIONS) { $env:INPUT_PG_VERSIONS } else { "13,14,15,16,17,18,19" }
+          $pgList = @($pgInput.Split(",") | ForEach-Object { $_.Trim() } | Where-Object { $_ -ne "" })
+          $pgJson = ($pgList | ConvertTo-Json -Compress)
+          if ($pgList.Count -eq 1) { $pgJson = "[$pgJson]" }
+          "pg_versions=$pgJson" >> $env:GITHUB_OUTPUT
+
+          if ($env:EVENT_NAME -eq "workflow_dispatch") {
+            $ver = $env:INPUT_VERSION.Trim().TrimStart("v")
+            $shouldRun = "true"
+          } elseif ($env:EVENT_NAME -eq "push") {
+            $ver = $env:REF_NAME.Trim().TrimStart("v")
+            $shouldRun = "true"
+          } else {
+            # schedule: check latest upstream semver tag from pgvector/pgvector
+            $headers = @{ Authorization = "Bearer $env:GH_TOKEN" }
+            $tags = Invoke-RestMethod -Uri "https://api.github.com/repos/pgvector/pgvector/tags?per_page=10" -Headers $headers
+            $latestTag = $tags |
+              Where-Object { $_.name -match '^v?\d+\.\d+\.\d+$' } |
+              Sort-Object { [version]($_.name.TrimStart('v')) } -Descending |
+              Select-Object -First 1 -ExpandProperty name
+
+            if (-not $latestTag) {
+              Write-Host "No valid semver tag found in pgvector/pgvector."
+              "should_run=false" >> $env:GITHUB_OUTPUT
+              exit 0
+            }
+
+            $ver = $latestTag.TrimStart("v")
+
+            try {
+              Invoke-RestMethod -Uri "https://api.github.com/repos/$env:REPO/releases/tags/$ver" -Headers $headers | Out-Null
+              Write-Host "Release $ver already exists. Skipping."
+              $shouldRun = "false"
+            } catch {
+              Write-Host "New upstream version $ver detected!"
+              $shouldRun = "true"
+            }
+          }
+
+          "should_run=$shouldRun" >> $env:GITHUB_OUTPUT
+          "version=$ver" >> $env:GITHUB_OUTPUT
+          "upstream_tag=v$ver" >> $env:GITHUB_OUTPUT
+
+  build:
+    needs: prepare
+    if: needs.prepare.outputs.should_run == 'true'
+    runs-on: windows-2025
+    strategy:
+      fail-fast: false
+      matrix:
+        pg_version: ${{ fromJson(needs.prepare.outputs.pg_versions) }}
+
+    steps:
+      - name: Checkout pgvector upstream source
+        uses: actions/checkout@v4
+        with:
+          repository: pgvector/pgvector
+          ref: ${{ needs.prepare.outputs.upstream_tag }}
+          path: pgvector-src
+
+      - name: Resolve PostgreSQL ${{ matrix.pg_version }} EDB binary URL
+        id: pg_url
+        shell: pwsh
+        run: |
+          $pgMajor = "${{ matrix.pg_version }}"
+          $fallback = @{
+            "13" = "https://get.enterprisedb.com/postgresql/postgresql-13.23-1-windows-x64-binaries.zip"
+          }
+
+          $url = $null
+          try {
+            $html = (Invoke-WebRequest -Uri "https://www.enterprisedb.com/download-postgresql-binaries" -TimeoutSec 30).Content
+            $pattern = "https://get\.enterprisedb\.com/postgresql/postgresql-$pgMajor\.[0-9]+-[0-9]+-windows-x64-binaries\.zip"
+            $match = [regex]::Match($html, $pattern)
+            if ($match.Success) {
+              $url = $match.Value
+            }
+          } catch {
+            Write-Warning "Failed to query EDB download page: $_"
+          }
+
+          if (-not $url -and $fallback.ContainsKey($pgMajor)) {
+            $url = $fallback[$pgMajor]
+          }
+
+          if (-not $url) {
+            throw "Could not find EDB Windows x64 binary URL for PostgreSQL $pgMajor"
+          }
+
+          Write-Host "Resolved PostgreSQL $pgMajor URL: $url"
+          "url=$url" >> $env:GITHUB_OUTPUT
+
+      - name: Download and extract PostgreSQL ${{ matrix.pg_version }}
+        shell: pwsh
+        run: |
+          $zipPath = "$env:RUNNER_TEMP\pg-${{ matrix.pg_version }}.zip"
+          Invoke-WebRequest -Uri "${{ steps.pg_url.outputs.url }}" -OutFile $zipPath
+          Expand-Archive -Path $zipPath -DestinationPath "C:\pg" -Force
+          Remove-Item $zipPath -Force
+          "PGROOT=C:\pg\pgsql" >> $env:GITHUB_ENV
+
+      - name: Build pgvector with MSVC
+        shell: cmd
+        run: |
+          for /f "usebackq tokens=*" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set VS_PATH=%%i
+          if not defined VS_PATH (
+            echo Visual Studio C++ build tools not found
+            exit /b 1
+          )
+          call "%VS_PATH%\VC\Auxiliary\Build\vcvars64.bat"
+          cd pgvector-src
+          nmake /NOLOGO /F Makefile.win
+
+      - name: Package release zip
+        shell: pwsh
+        run: |
+          $ver = "${{ needs.prepare.outputs.version }}"
+          $pgVer = "${{ matrix.pg_version }}"
+          $pkgDir = "$env:RUNNER_TEMP\pkg"
+          $outDir = "$env:GITHUB_WORKSPACE\dist"
+
+          New-Item -ItemType Directory -Path "$pkgDir\lib", "$pkgDir\include\server\extension\vector", "$pkgDir\share\extension", $outDir -Force | Out-Null
+
+          Copy-Item "pgvector-src\vector.dll" "$pkgDir\lib\vector.dll"
+          Copy-Item "pgvector-src\src\vector.h", "pgvector-src\src\halfvec.h", "pgvector-src\src\sparsevec.h" "$pkgDir\include\server\extension\vector\"
+          Copy-Item "pgvector-src\vector.control" "$pkgDir\share\extension\"
+          Copy-Item "pgvector-src\sql\vector.sql" "$pkgDir\share\extension\"
+          Copy-Item "pgvector-src\sql\vector--*.sql" "$pkgDir\share\extension\"
+
+          $readme = @"
+          https://github.com/andreiramani/pgvector_pgsql_windows
+          ------------------------------------------------------
+
+          - ONLY for PostgreSQL v$pgVer - Windows x64
+          - Stop PostgreSQL using services.msc
+          - Extract the zip file to your Postgres installed folder
+          - Start PostgreSQL service
+          - Run query: 
+          CREATE EXTENSION vector
+          - Run this query to check if the extension is enable (t):
+          SELECT extname,extrelocatable,extversion FROM pg_extension where extname='vector'
+
+
+          =============================
+          UPGRADE FROM PREVIOUS VERSION
+          =============================
+          - Stop PostgreSQL using services.msc
+          - Extract the zip file to your Postgres installed folder, on overwrite dialog option, choose "Yes to all"
+          - Start PostgreSQL service
+          - Run query: 
+          ALTER EXTENSION vector UPDATE
+          - Check the version in the current database with:
+          SELECT extversion FROM pg_extension WHERE extname = 'vector'
+          "@
+          Set-Content -Path "$pkgDir\readme.txt" -Value $readme -Encoding UTF8
+
+          $zipName = "vector.v$ver-pg$pgVer.zip"
+          Compress-Archive -Path "$pkgDir\*" -DestinationPath "$outDir\$zipName" -Force
+          Write-Host "Created $outDir\$zipName"
+
+      - name: Upload zip artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: pgvector-${{ needs.prepare.outputs.version }}-pg${{ matrix.pg_version }}
+          path: dist/vector.v*.zip
+          if-no-files-found: error
+
+  release:
+    needs: [prepare, build]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download all zip artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ needs.prepare.outputs.version }}
+          name: pgvector v${{ needs.prepare.outputs.version }} for PostgreSQL 13-19, Microsoft Windows
+          files: artifacts/vector.v*.zip
+          generate_release_notes: true
