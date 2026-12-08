@@ -4,12 +4,8 @@ on:
   workflow_dispatch:
     inputs:
       pgvector_version:
-        description: "pgvector version/tag to build (e.g. 0.8.7 or v0.8.7)"
+        description: "pgvector version/tag to build (e.g. 1.0.0 or v1.0.0)"
         required: true
-      pg_versions:
-        description: "Comma-separated PostgreSQL major versions (blank = auto: 15-19 for >=1.0.0, 13-19 for <1.0.0)"
-        required: false
-        default: ""
   push:
     tags:
       - "[0-9]+.[0-9]+.[0-9]+"
@@ -29,6 +25,7 @@ jobs:
       upstream_tag: ${{ steps.resolve.outputs.upstream_tag }}
       pg_versions: ${{ steps.resolve.outputs.pg_versions }}
       pg_range: ${{ steps.resolve.outputs.pg_range }}
+      is_v1_or_later: ${{ steps.resolve.outputs.is_v1_or_later }}
     steps:
       - name: Resolve target version and matrix
         id: resolve
@@ -37,7 +34,6 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           EVENT_NAME: ${{ github.event_name }}
           INPUT_VERSION: ${{ inputs.pgvector_version }}
-          INPUT_PG_VERSIONS: ${{ inputs.pg_versions }}
           REF_NAME: ${{ github.ref_name }}
           REPO: ${{ github.repository }}
         run: |
@@ -74,9 +70,9 @@ jobs:
             }
           }
 
-          if ($env:INPUT_PG_VERSIONS -and $env:INPUT_PG_VERSIONS.Trim() -ne "") {
-            $pgInput = $env:INPUT_PG_VERSIONS
-          } elseif ([version]$ver -ge [version]"1.0.0") {
+          $isV1OrLater = [version]$ver -ge [version]"1.0.0"
+
+          if ($isV1OrLater) {
             $pgInput = "15,16,17,18,19"
           } else {
             $pgInput = "13,14,15,16,17,18,19"
@@ -89,6 +85,7 @@ jobs:
 
           "pg_versions=$pgJson" >> $env:GITHUB_OUTPUT
           "pg_range=$pgRange" >> $env:GITHUB_OUTPUT
+          "is_v1_or_later=$($isV1OrLater.ToString().ToLower())" >> $env:GITHUB_OUTPUT
           "should_run=$shouldRun" >> $env:GITHUB_OUTPUT
           "version=$ver" >> $env:GITHUB_OUTPUT
           "upstream_tag=v$ver" >> $env:GITHUB_OUTPUT
@@ -227,10 +224,26 @@ jobs:
           path: artifacts
           merge-multiple: true
 
+      - name: Prepare release notes header
+        id: release_notes
+        shell: pwsh
+        run: |
+          if ("${{ needs.prepare.outputs.is_v1_or_later }}" -eq "true") {
+            @(
+              'body<<EOF'
+              '> [!IMPORTANT]'
+              '> **PostgreSQL 13 & 14 compatibility:** Starting with `pgvector` v1.0.0, PostgreSQL 13 and 14 are no longer supported. For PostgreSQL 13 and 14 users, the latest compatible version is [v0.8.7](https://github.com/andreiramani/pgvector_pgsql_windows/releases/tag/0.8.7).'
+              'EOF'
+            ) >> $env:GITHUB_OUTPUT
+          } else {
+            "body=" >> $env:GITHUB_OUTPUT
+          }
+
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ needs.prepare.outputs.version }}
           name: pgvector v${{ needs.prepare.outputs.version }} for PostgreSQL ${{ needs.prepare.outputs.pg_range }}, Microsoft Windows
+          body: ${{ steps.release_notes.outputs.body }}
           files: artifacts/vector.v*.zip
           generate_release_notes: true
