@@ -8,13 +8,16 @@
 
 See the [latest releases](https://github.com/andreiramani/pgvector_pgsql_windows/releases/latest) for available versions and read the [wiki](https://github.com/andreiramani/pgvector_pgsql_windows/wiki).
 
-## How to's (v0.8.x)
+> [!IMPORTANT]
+> **PostgreSQL 13 & 14 compatibility:** Starting with `pgvector` v1.0.0, PostgreSQL 13 and 14 are no longer supported. For PostgreSQL 13 and 14 users, the latest compatible version is [v0.8.7](https://github.com/andreiramani/pgvector_pgsql_windows/releases/tag/0.8.7).
+
+## How to's (v0.8.x+)
 
 ​	Check `readme.txt` inside the archive.
 
 ## Upgrading
 
-Extract the latest version (check `readme.txt` inside the zip release). Then in each database you want to upgrade, run:
+Extract the latest compatible version (check `readme.txt` inside the zip release — PostgreSQL 13 & 14 users should stay on [v0.8.7](https://github.com/andreiramani/pgvector_pgsql_windows/releases/tag/0.8.7)). Then in each database you want to upgrade, run:
 
 ```sql
 ALTER EXTENSION vector UPDATE;
