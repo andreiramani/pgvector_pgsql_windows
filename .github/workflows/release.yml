@@ -7,9 +7,9 @@ on:
         description: "pgvector version/tag to build (e.g. 0.8.7 or v0.8.7)"
         required: true
       pg_versions:
-        description: "Comma-separated PostgreSQL major versions"
+        description: "Comma-separated PostgreSQL major versions (blank = auto: 15-19 for >=1.0.0, 13-19 for <1.0.0)"
         required: false
-        default: "13,14,15,16,17,18,19"
+        default: ""
   push:
     tags:
       - "[0-9]+.[0-9]+.[0-9]+"
@@ -28,6 +28,7 @@ jobs:
       version: ${{ steps.resolve.outputs.version }}
       upstream_tag: ${{ steps.resolve.outputs.upstream_tag }}
       pg_versions: ${{ steps.resolve.outputs.pg_versions }}
+      pg_range: ${{ steps.resolve.outputs.pg_range }}
     steps:
       - name: Resolve target version and matrix
         id: resolve
@@ -40,12 +41,6 @@ jobs:
           REF_NAME: ${{ github.ref_name }}
           REPO: ${{ github.repository }}
         run: |
-          $pgInput = if ($env:INPUT_PG_VERSIONS) { $env:INPUT_PG_VERSIONS } else { "13,14,15,16,17,18,19" }
-          $pgList = @($pgInput.Split(",") | ForEach-Object { $_.Trim() } | Where-Object { $_ -ne "" })
-          $pgJson = ($pgList | ConvertTo-Json -Compress)
-          if ($pgList.Count -eq 1) { $pgJson = "[$pgJson]" }
-          "pg_versions=$pgJson" >> $env:GITHUB_OUTPUT
-
           if ($env:EVENT_NAME -eq "workflow_dispatch") {
             $ver = $env:INPUT_VERSION.Trim().TrimStart("v")
             $shouldRun = "true"
@@ -79,6 +74,21 @@ jobs:
             }
           }
 
+          if ($env:INPUT_PG_VERSIONS -and $env:INPUT_PG_VERSIONS.Trim() -ne "") {
+            $pgInput = $env:INPUT_PG_VERSIONS
+          } elseif ([version]$ver -ge [version]"1.0.0") {
+            $pgInput = "15,16,17,18,19"
+          } else {
+            $pgInput = "13,14,15,16,17,18,19"
+          }
+
+          $pgList = @($pgInput.Split(",") | ForEach-Object { $_.Trim() } | Where-Object { $_ -ne "" })
+          $pgJson = ($pgList | ConvertTo-Json -Compress)
+          if ($pgList.Count -eq 1) { $pgJson = "[$pgJson]" }
+          $pgRange = if ($pgList.Count -gt 1) { "$($pgList[0])-$($pgList[-1])" } else { "$($pgList[0])" }
+
+          "pg_versions=$pgJson" >> $env:GITHUB_OUTPUT
+          "pg_range=$pgRange" >> $env:GITHUB_OUTPUT
           "should_run=$shouldRun" >> $env:GITHUB_OUTPUT
           "version=$ver" >> $env:GITHUB_OUTPUT
           "upstream_tag=v$ver" >> $env:GITHUB_OUTPUT
@@ -221,6 +231,6 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ needs.prepare.outputs.version }}
-          name: pgvector v${{ needs.prepare.outputs.version }} for PostgreSQL 13-19, Microsoft Windows
+          name: pgvector v${{ needs.prepare.outputs.version }} for PostgreSQL ${{ needs.prepare.outputs.pg_range }}, Microsoft Windows
           files: artifacts/vector.v*.zip
           generate_release_notes: true
